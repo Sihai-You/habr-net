@@ -1,4 +1,5 @@
 venv/
+lol_repo/
 __pycache__/
 *.pyc
 *.log
