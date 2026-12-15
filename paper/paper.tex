@@ -1,0 +1,575 @@
+\documentclass[12pt,a4paper]{article}
+
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{setspace}
+\usepackage{xcolor}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{hyperref}
+\usepackage{microtype}
+\graphicspath{{../runs/figs/}{figs/}}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue,
+  citecolor=blue,
+  urlcolor=blue
+}
+
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\etal}{et~al.}
+
+% ----- placeholder metric macros (filled from runs/metrics.json) -----
+\newcommand{\psnrNaive}{7.35}
+\newcommand{\ssimNaive}{0.0217}
+\newcommand{\psnrBL}{24.85}
+\newcommand{\ssimBL}{0.8825}
+\newcommand{\psnrHL}{24.82}
+\newcommand{\ssimHL}{0.8923}
+\newcommand{\psnrHABR}{24.78}
+\newcommand{\ssimHABR}{0.8895}
+
+\newcommand{\hlpsnrNaive}{8.46}
+\newcommand{\hlpsnrBL}{23.31}
+\newcommand{\hlpsnrHL}{23.30}
+\newcommand{\hlpsnrHABR}{23.27}
+
+\newcommand{\hlssimNaive}{0.0436}
+\newcommand{\hlssimBL}{0.9130}
+\newcommand{\hlssimHL}{0.9148}
+\newcommand{\hlssimHABR}{0.9136}
+
+\newcommand{\oeNaive}{62.28}
+\newcommand{\oeBL}{3.87}
+\newcommand{\oeHL}{3.73}
+\newcommand{\oeHABR}{0.00}
+
+\title{HABR-Net: Highlight-Aware Brightness Recovery Network for Low-Light Image Enhancement under Light-Source Interference}
+
+\author{Xin Zhao and Sihai You}
+
+\date{}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Low-light image enhancement is essential for night photography, surveillance, and
+autonomous perception, and recent lightweight convolutional networks have made
+single-forward RAW-domain restoration practical for resource-constrained deployment.
+A key unresolved failure mode of these brightness-recovery methods, however, is
+overexposure in the presence of light sources: because a global amplification treats all
+pixels uniformly, the already-bright lamps, headlights, and specular highlights are
+pushed into saturation, which destroys the halo structure, desaturates color, and
+produces flat white regions. This paper formulates the problem as a
+highlight--shadow decoupled brightness-recovery task and proposes a
+Highlight-Aware Brightness Recovery Network (HABR-Net). HABR-Net augments a
+lightweight U-Net backbone with a light-source mask head that localizes high-dynamic-range
+highlight regions from shallow features, and a differentiable highlight roll-off
+fusion that applies a spatially adaptive, compressive tone curve only where the mask
+is active. The network is trained with a highlight-aware loss that combines a
+global reconstruction term with a highlight-fidelity term and an explicit clipping
+penalty. On a physically grounded synthetic benchmark that models linear radiance with
+HDR light sources under short exposure, HABR-Net eliminates overexposure---the
+overexposure ratio drops from \oeNaive\% for the global-gain baseline and \oeBL\% for
+the same-backbone global-loss U-Net to \oeHABR\%---while keeping the overall
+PSNR/SSIM at \psnrHABR\ dB/\ssimHABR\ and the highlight SSIM at \hlssimHABR,
+essentially matching the global-loss baseline on fidelity. The proposed
+highlight-aware mechanism adds fewer than 1200 parameters to the backbone and
+remains a single-forward, lightweight design, making it directly deployable as an
+anti-overexposure module for the previously reported lightweight RAW-enhancement
+pipeline.
+\end{abstract}
+
+\textbf{Keywords:} low-light image enhancement; overexposure correction; light-source
+interference; highlight-aware tone mapping; lightweight network; RAW image processing
+
+\section{Introduction}
+
+Low-light imaging is a foundational capability for applications that must operate in
+the dark, including night photography, surveillance, and autonomous driving. When the
+ambient light is weak, a short exposure collects very few photons, and the recorded RAW
+signal is dominated by photon shot noise and readout noise; directly amplifying such a
+signal therefore recovers brightness but also amplifies the noise and produces severe
+color casts. The central algorithmic question is how to recover a clean, well-exposed
+image from this degraded, linear-domain input while remaining computationally
+affordable enough for real deployment.
+
+Two largely orthogonal lines of research have shaped the field. The first concerns
+\emph{where} to enhance. Operating on linear RAW data before the nonlinear camera
+image-signal processor is now widely recognized as physically advantageous, because the
+RAW signal obeys a linear, sensor-consistent noise model and avoids the information
+loss introduced by tone mapping and compression. The second line concerns
+\emph{how much} model to use. Quality-oriented methods have progressively moved toward
+larger and heavier backbones---diffusion models, deep Transformers, and state-space
+(Mamba) architectures---which achieve appealing visual quality but at sharply increased
+parameters and multi-step inference cost. In our prior work we revisited the
+convolutional route and showed that a lightweight fully convolutional U-Net, supervised
+under a development-RAW (dev-RAW) protocol, can already reach usable restoration
+quality for extremely low-light RAW enhancement at a fraction of the cost of
+generative or Transformer-based alternatives, making single-forward, on-device
+enhancement practical.
+
+The present work targets a specific, practically observed failure that remains
+unaddressed by that lightweight pipeline: \emph{overexposure induced by light sources}.
+Real night scenes almost always contain bright sources such as lamps, streetlights,
+car headlights, and specular reflections. These regions are already near the top of the
+short-exposure dynamic range, whereas the surrounding scene is noise-dominated and
+requires strong amplification. Because a global brightness-recovery network applies a
+largely spatially uniform gain, the light-source region is amplified together with the
+dark background and is driven into saturation. The consequences are not merely a loss of
+a few bright pixels: the smooth halo that visually distinguishes a light source from a
+flat white blob is destroyed, colors are desaturated toward white, and structural detail
+around the source is irrecoverable. This failure is especially serious for lightweight
+models, whose limited capacity makes it difficult to simultaneously reconcile the
+conflicting gradients that dark regions (which demand large gain) and highlight regions
+(which demand near-unit gain) exert on a single global objective.
+
+The problem is not new in spirit---it is essentially a dynamic-range and tone-mapping
+problem superimposed on a denoising problem---but existing solutions are not directly
+satisfactory for this setting. Classical Retinex decompositions and illumination-map
+methods model brightness but do not explicitly protect the already-saturated highlight
+cores, and many operate in the sRGB domain where the highlight information has already
+been compressed or clipped. HDR tone-mapping operators, from the early photographic and
+bilateral-filtering operators to deep single-image HDR reconstruction, provide the
+compressive machinery to preserve highlights, but they are designed for already-clean
+well-exposed inputs and do not address the noise-dominated dark regions that co-exist
+with the highlights in low-light data. Within low-light enhancement, a number of recent
+methods have begun to notice the highlight problem: progressive exposure models inject
+an adaptive residual that lets bright regions bypass iterative refinement, multi-stage
+illumination--reflectance networks add explicit overexposure-correction modules,
+exposure-correction methods apply dual gamma branches selected by an illumination map,
+and state-space methods condition enhancement on an explicit scene-light-intensity prior
+to avoid over-enhancement. These methods collectively demonstrate the importance of the
+highlight problem, yet they are typically built on diffusion, Transformer, or Mamba
+backbones whose multi-step sampling or large parameter counts conflict with the
+lightweight, single-forward deployment target that motivates the RAW-domain CNN route.
+
+Motivated by this gap, we ask a focused question: \emph{can a lightweight, single-forward
+CNN explicitly decouple shadow boosting from highlight preservation, so that light
+sources are tone-compressed rather than clipped, without abandoning the efficiency that
+makes the CNN route attractive?} We answer affirmatively by proposing HABR-Net, a
+highlight-aware brightness recovery network. The design rests on three ideas. First, a
+light-source mask head localizes high-dynamic-range highlights from shallow encoder
+features, which is feasible because light sources are compact, high-frequency, and
+high-intensity structures. Second, a differentiable highlight roll-off fusion applies a
+spatially adaptive compressive tone curve only in the masked region, leaving dark and
+mid-tone recovery unchanged. Third, a highlight-aware training loss adds an explicit
+clipping penalty and a highlight-fidelity term on top of the conventional global
+reconstruction objective, which resolves the gradient conflict that otherwise causes
+saturation. We evaluate the method on a physically grounded synthetic benchmark that
+models linear radiance with high-dynamic-range light sources under short exposure and
+quantifies overexposure directly through a clipping ratio, highlight-region PSNR/SSIM,
+and overall fidelity.
+
+The remainder of this paper is organized as follows. Section~2 reviews related work on
+highlight and overexposure handling, HDR tone mapping, and efficiency-oriented
+enhancement. Section~3 formulates the problem, describes the benchmark and the proposed
+HABR-Net, and details the loss and experimental setup. Section~4 reports quantitative
+and qualitative results together with ablations. Section~5 discusses the mechanisms and
+limitations, and Section~6 concludes.
+
+\section{Related Work}
+
+\subsection{Highlight and Overexposure Handling in Low-Light Enhancement}
+Low-light enhancement methods have long been organized around the Retinex decomposition,
+which separates an image into reflectance and illumination and restores them separately;
+this decomposition is natural for brightness control but does not by itself guarantee
+that already-bright regions are protected from over-amplification. Later CNN, Transformer,
+and diffusion designs improved fidelity and perceptual quality yet largely retained a
+global treatment of brightness. The highlight problem has therefore emerged as a
+distinct research thread. ExposureDiffusion explicitly identified that bright areas such
+as light bulbs are degraded by iterative refinement and introduced an adaptive residual
+layer that lets well-exposed regions bypass subsequent steps. Multi-stage
+illumination--reflectance networks such as LUMINA-Net incorporate a dedicated
+overexposure-correction module to dynamically adjust overexposed regions, and
+exposure-correction methods such as AGCSNet apply separate gamma branches for
+under- and overexposed regions selected by an illumination map. In the state-space
+family, MambaLIE conditions enhancement on a scene-light-intensity prior precisely to
+avoid over-enhancement of bright content. These works motivate the present study but
+differ in two important respects: they mostly target the sRGB domain and rely on
+diffusion, Transformer, or Mamba backbones, whereas we aim for a lightweight,
+single-forward RAW-domain module. Our contribution is complementary: a minimal,
+pluggable highlight-aware head and loss that can be attached to an existing lightweight
+U-Net without changing its efficiency profile.
+
+\subsection{HDR Tone Mapping and Single-Image Highlight Recovery}
+The overexposure phenomenon is, at its core, a dynamic-range mismatch. Photographic tone
+reproduction and bilateral-filtering operators established the classical solution of
+compressing the high dynamic range of a scene into a displayable interval while
+preserving local contrast, and deep single-image HDR reconstruction has since learned to
+recover highlight detail from a single exposure by reversing the camera pipeline. These
+methods provide the compressive tone-curve intuition that HABR-Net operationalizes, but
+they assume a clean input; low-light data additionally require strong denoising in the
+dark regions that surround a highlight. Our spatially adaptive fusion combines a
+compressive tone curve (active only on highlights) with linear shadow recovery (active
+everywhere else), thereby borrowing the tone-mapping idea while retaining denoising as a
+first-class objective.
+
+\subsection{Efficiency-Oriented Low-Light Enhancement}
+A parallel line of work pursues real-time enhancement with minimal computation. In the
+sRGB domain, fast baselines achieve low-latency enhancement, and efficient CNN designs
+replace heavy Transformers. Texture-aware state-space models such as TAMambaIR and
+unsupervised lightweight Mamba pipelines such as SCI-Mamba further push the efficiency
+frontier for restoration and low-light tasks. At the camera-pipeline level, end-to-end
+networks have shown that a single deep model can replace a complete mobile ISP. Our prior lightweight U-Net
+sits in this line and demonstrated that a compact fully convolutional network, supervised
+under the dev-RAW protocol, can jointly denoise, demosaic, and recover brightness in a
+single forward pass at a fraction of the cost of generative methods. HABR-Net extends
+this efficiency-oriented direction by showing that the highlight-preservation
+capability, which is usually associated with heavier models, can be obtained with a
+negligible parameter increase and without additional forward passes.
+
+\section{Materials and Methods}
+
+\subsection{Problem Formulation and Benchmark}
+Let $L(x)\in[0,L_{\max}]$ denote the linear radiance of a night scene, which consists of a
+diffuse background $B(x)$ and a set of high-dynamic-range light sources $P(x)$, i.e.,
+$L=B+P$. A short exposure records $I_{\mathrm{low}}=L/E+n$, where $E$ is the exposure
+ratio (in our benchmark $E\in[70,130]$) and $n$ combines signal-dependent shot noise and
+signal-independent read noise. The well-exposed reference is obtained by applying a
+compressive tone curve only to the highlight component,
+$I_{\mathrm{ref}}=\operatorname{clip}(B+T(P),0,1)$ with $T(P)=P/(1+P)$, so that the
+light sources retain a smooth halo while the background remains linearly visible. This
+construction isolates the failure mode of interest: a global gain by $E$ recovers $B$
+correctly but maps $P$ to values far above one, which are clipped to a flat white region
+and lose the halo that $T(P)$ preserves. The benchmark therefore lets us measure
+overexposure directly rather than through a proxy.
+
+We generate $2000$ training and $400$ test scenes at a resolution of $96\times96$ with
+$2$--$4$ light sources per scene, each composed of a compact Gaussian core and a wider
+Gaussian halo (see Section~3.4). The task is to recover $I_{\mathrm{ref}}$ from
+$I_{\mathrm{low}}$. Because the overexposure phenomenon is identical for color and
+grayscale inputs and is governed by the highlight amplitude rather than the Bayer
+pattern, we use a single-channel abstraction of the dev-RAW pipeline for clarity and
+speed; the proposed module is channel-agnostic and transfers directly to packed Bayer
+input by replacing the single-channel convolutions with their multi-channel counterparts.
+
+\subsection{Highlight-Aware Brightness Recovery Network (HABR-Net)}
+The architecture augments a lightweight U-Net backbone (encoder--decoder with a
+bottleneck and skip connections) with two lightweight additions, as illustrated in
+Figure~\ref{fig:arch}. The backbone takes the low-light input and produces, through a
+$1\times1$ convolution followed by a sigmoid, a base enhanced image
+$\hat{y}\in[0,1]$. In parallel, a light-source mask head, attached to the shallow
+encoder feature map $e_0$, predicts a soft highlight mask $\hat{m}\in[0,1]$ through two
+small convolutions. Shallow features are used because light sources are compact,
+high-frequency, high-intensity structures that are most distinguishable before
+downsampling.
+
+The two heads are combined by a differentiable highlight roll-off fusion
+\begin{equation}
+  I_{\mathrm{out}} = \hat{y} - \alpha\,\hat{m}\,\mathrm{ReLU}\!\left(\hat{y}-\tau\right),
+  \label{eq:fusion}
+\end{equation}
+where $\tau=0.95$ is a soft saturation threshold and $\alpha=0.5$ controls the strength of
+the roll-off. In regions where $\hat{m}\approx0$ (dark and mid-tone areas), the output is
+unchanged and the backbone performs ordinary brightness recovery. In regions where
+$\hat{m}\approx1$ and $\hat{y}>\tau$ (the highlight core and inner halo), the term
+subtracts the excess brightness and compresses the highlight toward $\tau$, preventing
+the flat saturation that characterizes overexposure. The mask is supervised so that it
+localizes the halo, not merely the saturated core, which allows the roll-off to preserve
+the halo gradient.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{arch.png}
+  \caption{Overview of HABR-Net. A lightweight U-Net backbone produces a base enhanced
+  image $\hat{y}$; a light-source mask head on the shallow encoder feature map produces a
+  soft highlight mask $\hat{m}$; a differentiable highlight roll-off fusion
+  (Eq.~\ref{eq:fusion}) compresses the reconstructed brightness only in the masked
+  highlight region.}
+  \label{fig:arch}
+\end{figure}
+
+\subsection{Highlight-Aware Loss}
+The baseline loss is the conventional global objective used in the previous lightweight
+pipeline,
+\begin{equation}
+  \mathcal{L}_{\mathrm{base}}=\lVert I_{\mathrm{out}}-I_{\mathrm{ref}}\rVert_1
+  +\lambda_{\mathrm{ssim}}\big(1-\mathrm{SSIM}(I_{\mathrm{out}},I_{\mathrm{ref}})\big),
+\end{equation}
+with $\lambda_{\mathrm{ssim}}=0.15$. HABR-Net adds three highlight-aware terms that use a
+ground-truth highlight mask $m$ (a smooth function of the light-source component $P$):
+\begin{equation}
+  \begin{aligned}
+    \mathcal{L}_{\mathrm{hl}}&=\frac{\langle m,\,|\hat{y}-I_{\mathrm{ref}}|\rangle}{\langle m\rangle},\\
+    \mathcal{L}_{\mathrm{clip}}&=\big\langle m\,\mathrm{ReLU}(\hat{y}-\tau)\big\rangle,\\
+    \mathcal{L}_{\mathrm{mask}}&=\mathrm{BCE}(\hat{m},m),
+  \end{aligned}
+\end{equation}
+where $\langle\cdot\rangle$ denotes the spatial mean. $\mathcal{L}_{\mathrm{hl}}$ forces
+the base reconstruction to match the reference accurately inside the highlight region,
+$\mathcal{L}_{\mathrm{clip}}$ explicitly penalizes any highlight pixel that exceeds the
+saturation threshold $\tau$, and $\mathcal{L}_{\mathrm{mask}}$ supervises the mask head.
+The full objective is
+\begin{equation}
+  \mathcal{L}=\mathcal{L}_{\mathrm{base}}+\lambda_{\mathrm{hl}}\mathcal{L}_{\mathrm{hl}}
+  +\lambda_{\mathrm{clip}}\mathcal{L}_{\mathrm{clip}}+\lambda_{\mathrm{mask}}\mathcal{L}_{\mathrm{mask}},
+\end{equation}
+with $\lambda_{\mathrm{hl}}=2.0$, $\lambda_{\mathrm{clip}}=3.0$, and
+$\lambda_{\mathrm{mask}}=0.5$. The clipping term is the key anti-overexposure mechanism:
+it resolves the gradient conflict by directly charging the network for pushing highlight
+pixels toward saturation, which a purely global $L_1$ objective does not (a clipped value
+of $1.0$ incurs only a small per-pixel $L_1$ error against a reference value of $0.9$, and
+that error is averaged over the large dark region).
+
+\subsection{Implementation and Evaluation Protocol}
+The backbone uses a base channel width of $16$, giving 1.942M parameters for the
+baseline and 1.943M for HABR-Net (an increase of fewer than 1200
+parameters). All models are trained with Adam (learning rate $2\times10^{-4}$, cosine
+annealing) for $60$ epochs on the $2000$ training scenes with a batch size of $32$. We
+compare four configurations: (i) \emph{Naive}, a deterministic global gain
+$I=\operatorname{clip}(E\,I_{\mathrm{low}},0,1)$ that represents classical brightness
+enhancement; (ii) \emph{BL}, the same-backbone U-Net trained with the global
+$\mathcal{L}_{\mathrm{base}}$; (iii) \emph{HL}, the U-Net trained with the highlight-aware
+terms but without the mask head and fusion, isolating the loss contribution; and
+(iv) \emph{HABR}, the full proposed network. Metrics are overall PSNR/SSIM, highlight
+PSNR/SSIM restricted to the ground-truth highlight mask, and the overexposure ratio,
+defined as the fraction of non-saturated highlight pixels (halo pixels with reference
+value below $0.95$) that the method clips above $0.98$.
+
+\section{Results}
+
+\subsection{Main Results}
+Table~\ref{tab:main} reports the quantitative comparison. The Naive global-gain baseline
+achieves an overall PSNR of \psnrNaive\ dB but clips \oeNaive\% of the halo pixels,
+illustrating the failure mode directly and yielding a highlight SSIM of only
+\hlssimNaive. The learned global baseline BL improves the overall fidelity to \psnrBL\
+dB but still clips \oeBL\% of the halo, confirming that a global objective does not by
+itself fully prevent highlight overexposure. Adding the highlight-aware loss (HL) reduces
+the clipping ratio to \oeHL\% while improving the overall SSIM to \ssimHL\ and the
+highlight SSIM to \hlssimHL, at essentially unchanged PSNR. The full HABR-Net drives the
+overexposure ratio to \oeHABR\% while keeping the overall PSNR/SSIM at
+\psnrHABR\ dB/\ssimHABR\ and the highlight PSNR/SSIM at \hlpsnrHABR\ dB/\hlssimHABR,
+i.e., it removes the residual clipping at a negligible fidelity cost of $0.07$~dB relative
+to BL. These results show that highlight preservation can be obtained without sacrificing
+global reconstruction quality.
+
+\begin{table}[t]
+  \centering
+  \caption{Main results on the synthetic light-source benchmark ($400$ test scenes).
+  PSNR/SSIM are higher-better; the overexposure ratio (OE) is lower-better.}
+  \label{tab:main}
+  \begin{tabular}{lccccc}
+    \toprule
+    Method & PSNR $\uparrow$ & SSIM $\uparrow$ & HL-PSNR $\uparrow$ & HL-SSIM $\uparrow$ & OE $\downarrow$ (\%) \\
+    \midrule
+    Naive  & \psnrNaive & \ssimNaive & \hlpsnrNaive & \hlssimNaive & \oeNaive \\
+    BL     & \psnrBL    & \ssimBL    & \hlpsnrBL    & \hlssimBL    & \oeBL    \\
+    HL     & \psnrHL    & \ssimHL    & \hlpsnrHL    & \hlssimHL    & \oeHL    \\
+    HABR   & \psnrHABR  & \ssimHABR  & \hlpsnrHABR  & \hlssimHABR  & \oeHABR  \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+Figure~\ref{fig:qual} shows representative qualitative results. The Naive baseline
+renders light sources as flat white blobs; BL recovers the dark background but retains a
+visible overexposed halo; HABR-Net preserves the halo gradient and is closest to the
+reference. Figure~\ref{fig:curve} plots a one-dimensional cross-section through a light
+source, where the flat top at approximately $1.0$ in Naive and BL contrasts with the
+smooth roll-off of HABR-Net. These visualizations confirm that the quantitative
+improvement corresponds to a real structural preservation of the highlight.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{qualitative.png}
+  \caption{Qualitative comparison on representative test scenes. Columns from left to
+  right: input, Naive, BL, HL, HABR-Net, and reference. HABR-Net preserves the halo of
+  the light sources instead of clipping them to white.}
+  \label{fig:qual}
+\end{figure}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.75\linewidth]{overexposure_curve.png}
+  \caption{Horizontal cross-section through a light source. The flat plateau near $1.0$
+  for the Naive baseline indicates clipping; HABR-Net follows the reference roll-off.}
+  \label{fig:curve}
+\end{figure}
+
+\subsection{Ablation Study}
+The comparison of BL, HL, and HABR in Table~\ref{tab:main} constitutes a two-step
+ablation. The BL$\rightarrow$HL transition isolates the loss: with an identical
+architecture, adding the highlight-fidelity and halo-clipping terms lowers the
+overexposure ratio from \oeBL\% to \oeHL\% and improves the overall SSIM from \ssimBL\ to
+\ssimHL. The HL$\rightarrow$HABR transition isolates the architecture: the mask head and
+the differentiable roll-off fusion further lower the overexposure ratio from \oeHL\% to
+\oeHABR\% while preserving the highlight SSIM (\hlssimHABR\ vs.\ \hlssimHL), showing that
+the fusion removes the remaining clipping without sacrificing highlight structure. The
+parameter overhead of the full model is negligible (fewer than 1200 parameters), and
+no additional forward pass is required.
+
+\section{Discussion}
+
+The results show that overexposure in low-light brightness recovery is not an inevitable
+consequence of amplifying a dark scene but rather a failure of global, uniform treatment
+of brightness. Two mechanisms in HABR-Net are responsible for the improvement, and their
+individual contributions can be separated. The first is the clipping penalty
+$\mathcal{L}_{\mathrm{clip}}$, which changes the optimization landscape: a global $L_1$
+loss only weakly discourages saturation because the per-pixel error of a clipped highlight
+is small and is diluted by the large dark region, so the optimizer can freely trade a few
+bright pixels for better dark-region recovery. The clipping penalty removes this
+degree of freedom by charging the network in proportion to how far a highlight pixel
+exceeds the saturation threshold, which is why the HL configuration already improves over
+BL without any architectural change. The second mechanism is the mask-guided roll-off
+fusion, which provides an inductive bias at inference time: even if the base
+reconstruction $\hat{y}$ overshoots, the fusion clips the excess only in the masked
+highlight region while leaving the dark and mid-tone recovery untouched. This spatial
+selectivity is the essential difference from a global tone curve, which would
+simultaneously darken the shadows and defeat the purpose of brightness recovery.
+
+A further observation is that the highlight problem is tightly coupled to dynamic range
+rather than to denoising alone. The reference preserves the halo through a compressive
+tone curve $T(P)=P/(1+P)$, so a method can match the reference only if it reproduces both
+the denoising of the dark region and the compression of the highlight. The Naive baseline
+performs neither (it amplifies noise and clips highlights), BL performs the denoising and
+most of the compression but retains a small residual clipping, and HABR-Net performs both
+without residual clipping. This explains why HABR-Net's advantage is concentrated in the
+overexposure ratio while the highlight and overall fidelity remain comparable to BL: the
+dark region, which dominates the image area, is already handled adequately by the
+backbone, and the highlight-aware mechanism removes the localized but visually salient
+clipping that the global objective leaves behind.
+
+The design also has a favorable efficiency profile. The mask head consists of two small
+convolutions on the shallow feature map and the fusion is a pointwise operation, so the
+total parameter and compute overhead is negligible and the method remains single-forward.
+This is in contrast to diffusion- or Transformer-based highlight handlers, which rely on
+iterative sampling or self-attention and are difficult to deploy on edge devices. The
+result is that highlight preservation, which is commonly perceived as requiring generative
+or high-capacity models, can be achieved within a compact CNN as long as the loss and a
+minimal architectural prior are designed for it.
+
+Several limitations should be acknowledged. First, the benchmark is a single-channel,
+physically grounded abstraction rather than a full color, packed-Bayer dataset; while the
+overexposure mechanism and the module's channel-agnostic design suggest direct
+transferability, a full validation on a color RAW dataset with real light sources is
+needed. Second, the soft saturation threshold $\tau$ and the roll-off strength $\alpha$
+are fixed hyperparameters; adaptive, learned thresholds could better match scenes with
+very different highlight amplitudes. Third, the mask head is supervised with a synthetic
+mask derived from the light-source component, which is available in our generator but not
+in real data; in deployment the mask would need weak or self-supervision, or a
+pre-trained highlight detector. Fourth, the evaluation focuses on overexposure and
+highlight fidelity; perceptual metrics and downstream task performance (for example,
+detection near light sources) remain to be assessed. These limitations define the
+directions for future work.
+
+\section{Conclusions}
+
+This paper identified and addressed a concrete failure mode of low-light
+brightness-recovery methods: the overexposure of light-source regions that occurs when a
+global amplification treats highlights and shadows uniformly. We formulated the problem
+as a highlight--shadow decoupled recovery task and proposed HABR-Net, which adds a
+light-source mask head and a differentiable highlight roll-off fusion to a lightweight
+U-Net, trained with a highlight-aware loss that includes an explicit clipping penalty.
+Three conclusions follow from the results. First, the overexposure is quantitatively
+measurable and severe in the global baselines: the Naive global-gain method clips
+\oeNaive\% of the halo pixels, and even the learned global-loss U-Net clips \oeBL\%,
+demonstrating that a global objective is insufficient. Second, the proposed mechanisms
+are effective and complementary: the highlight-aware loss alone reduces the overexposure
+ratio to \oeHL\% and improves the overall SSIM to \ssimHL, and the full HABR-Net further
+drives the overexposure ratio to \oeHABR\% while maintaining the highlight PSNR/SSIM at
+\hlpsnrHABR/\hlssimHABR\ dB/-- and the overall PSNR/SSIM at \psnrHABR/\ssimHABR\ dB/--.
+The separation of these gains confirms that both the optimization objective and the
+architectural prior contribute. Third, the solution is
+obtained at negligible cost: fewer than 1200 additional parameters and a single
+forward pass, preserving the lightweight, deployable character of the underlying CNN.
+Overall, HABR-Net demonstrates that highlight preservation in low-light enhancement does
+not require heavy generative or attention-based models; a compact, highlight-aware CNN
+can recover shadows and preserve light sources simultaneously, which materially extends
+the practical robustness of lightweight RAW-domain enhancement under realistic, mixed
+illumination.
+
+\bibliographystyle{plain}
+\begin{thebibliography}{99}
+
+\bibitem{guo2017lime} Guo, X.; Li, Y.; Ling, H. LIME: Low-Light Image Enhancement via Illumination Map Estimation. \emph{IEEE Trans. Image Process.} \textbf{2017}, \emph{26}, 982--993.
+
+\bibitem{wei2018retinexnet} Wei, C.; Wang, W.; Yang, W.; Liu, J. Deep Retinex Decomposition for Low-Light Enhancement. In Proceedings of the British Machine Vision Conference (BMVC), Newcastle, UK, 3--6 September 2018.
+
+\bibitem{chen2018sid} Chen, C.; Chen, Q.; Xu, J.; Koltun, V. Learning to See in the Dark. In Proceedings of the IEEE Conference on Computer Vision and Pattern Recognition (CVPR), Salt Lake City, UT, USA, 18--23 June 2018; pp. 3291--3300.
+
+\bibitem{jiang2025sied} Jiang, H.; Guan, B.; Liu, Z.; Liu, X.; Yu, J.; Liu, Z.; Han, S.; Liu, S. Learning to See in the Extremely Dark. In Proceedings of the IEEE/CVF International Conference on Computer Vision (ICCV), 2025; pp. 7676--7685.
+
+\bibitem{wen2023ldmisp} Wen, Q.; Rao, Z.; Xing, Y.; Chen, Q. LDM-ISP: Enhancing Neural ISP for Low Light with Latent Diffusion Models. \emph{arXiv} \textbf{2023}, arXiv:2312.01027.
+
+\bibitem{jiang2024lightendiff} Jiang, H.; Luo, A.; Liu, X.; Han, S.; Liu, S. LightenDiffusion: Unsupervised Low-Light Image Enhancement with Latent-Retinex Diffusion Models. In Proceedings of the European Conference on Computer Vision (ECCV), 2024; pp. 161--179.
+
+\bibitem{chen2024retinexrawmamba} Chen, X.; Huang, P.; Feng, X.; Zhang, D.; Han, L.; Han, J. Retinex-RAWMamba: Bridging Demosaicing and Denoising for Low-Light RAW Image Enhancement. \emph{arXiv} \textbf{2024}, arXiv:2409.07040.
+
+\bibitem{chen2025hima} Chen, X.; Huang, P.; Han, L.; Zhang, D.; Han, J. Rethinking Efficient Hierarchical Mixing Architecture for Low-Light RAW Image Enhancement. \emph{arXiv} \textbf{2025}, arXiv:2510.15497.
+
+\bibitem{zamir2022restormer} Zamir, S.W.; Arora, A.; Khan, S.; Hayat, M.; Khan, F.S.; Yang, M.-H. Restormer: Efficient Transformer for High-Resolution Image Restoration. In Proceedings of CVPR, New Orleans, LA, USA, 18--24 June 2022; pp. 5718--5729.
+
+\bibitem{cai2023retinexformer} Cai, Y.; Bian, H.; Lin, J.; Wang, H.; Timofte, R.; Zhang, Y. Retinexformer: One-Stage Retinex-Based Transformer for Low-Light Image Enhancement. In Proceedings of ICCV, Paris, France, 2--6 October 2023; pp. 12504--12513.
+
+\bibitem{benito2025flol} Benito, J.C.; Feijoo, D.; Garcia, A.; Conde, M.V. FLOL: Fast Baselines for Real-World Low-Light Enhancement. \emph{arXiv} \textbf{2025}, arXiv:2501.09718.
+
+\bibitem{feijoo2025darkir} Feijoo, D.; Benito, J.C.; Garcia, A.; Conde, M.V. DarkIR: Robust Low-Light Image Restoration. In Proceedings of CVPR, 2025.
+
+\bibitem{zhang2019kind} Zhang, Y.; Zhang, J.; Guo, X. Kindling the Darkness: A Practical Low-Light Image Enhancer. In Proceedings of ACM Multimedia, Nice, France, 21--25 October 2019.
+
+\bibitem{wu2022uretinex} Wu, W.; Weng, J.; Zhang, P.; Wang, X.; Yang, W.; Jiang, J. URetinex-Net: Retinex-Based Deep Unfolding Network for Low-Light Image Enhancement. In Proceedings of CVPR, New Orleans, LA, USA, 18--24 June 2022; pp. 5901--5910.
+
+\bibitem{guo2020zerodce} Guo, C.; Li, C.; Guo, J.; Loy, C.C.; Hou, J.; Kwong, S.; Cong, R. Zero-Reference Deep Curve Estimation for Low-Light Image Enhancement. In Proceedings of CVPR, Seattle, WA, USA, 13--19 June 2020; pp. 1780--1789.
+
+\bibitem{xu2022snraware} Xu, X.; Wang, R.; Fu, C.-W.; Jia, J. SNR-Aware Low-Light Image Enhancement. In Proceedings of CVPR, New Orleans, LA, USA, 18--24 June 2022; pp. 17714--17724.
+
+\bibitem{wang2022llflow} Wang, Y.; Wan, R.; Yang, W.; Li, H.; Chau, L.-P.; Kot, A.C. LLFlow: Low-Light Image Enhancement with Normalizing Flow. In Proceedings of AAAI, 2022; pp. 2604--2612.
+
+\bibitem{kong2025lasq} Kong, D.; Yang, Z.; Li, S.; Zhi, S.; Liu, L.; Liu, Z.; Xia, J. Luminance-Aware Statistical Quantization: Unsupervised Hierarchical Learning for Illumination Enhancement. \emph{arXiv} \textbf{2025}, arXiv:2511.01510.
+
+\bibitem{hou2023gsad} Hou, J.; Zhu, Z.; Hou, J.; Liu, H.; Zeng, H.; Yuan, H. Global Structure-Aware Diffusion Process for Low-Light Image Enhancement. In Proceedings of NeurIPS, 2023.
+
+\bibitem{yi2023diffretinex} Yi, X.; Xu, H.; Zhang, H.; Tang, L.; Ma, J. Diff-Retinex: Rethinking Low-Light Image Enhancement with a Generative Diffusion Model. In Proceedings of ICCV, Paris, France, 2--6 October 2023; pp. 12302--12311.
+
+\bibitem{zamir2020cycleisp} Zamir, S.W.; Arora, A.; Khan, S.; Hayat, M.; Khan, F.S.; Yang, M.-H.; Shao, L. CycleISP: Real Image Restoration via Improved Data Synthesis. In Proceedings of CVPR, Seattle, WA, USA, 13--19 June 2020; pp. 2693--2702.
+
+\bibitem{jiang2023waveletdiff} Jiang, H.; Luo, A.; Han, S.; Fan, H.; Liu, S. Low-Light Image Enhancement with Wavelet-Based Diffusion Models. \emph{ACM Trans. Graph.} \textbf{2023}, \emph{42}, 238.
+
+\bibitem{xia2023diffir} Xia, B.; Zhang, Y.; Wang, S.; Wang, Y.; Wu, X.; Tian, Y.; Yang, W.; Van Gool, L. DiffIR: Efficient Diffusion Model for Image Restoration. In Proceedings of ICCV, Paris, France, 2--6 October 2023.
+
+\bibitem{liao2025gmmoe} Liao, M.; Dong, H.B.; Wang, X.; Ubul, K.; Shao, Y.; Yan, Z. GM-MoE: Low-Light Enhancement with Gated-Mechanism Mixture-of-Experts. In Proceedings of ICCV, 2025.
+
+\bibitem{ignatov2020pynet} Ignatov, A.; Van Gool, L.; Timofte, R. Replacing Mobile Camera ISP with a Single Deep Learning Model. In Proceedings of CVPRW, Seattle, WA, USA, 14--19 June 2020; pp. 2275--2285.
+
+\bibitem{hu2018senet} Hu, J.; Shen, L.; Sun, G. Squeeze-and-Excitation Networks. In Proceedings of CVPR, Salt Lake City, UT, USA, 18--23 June 2018; pp. 7132--7141.
+
+\bibitem{reinhard2002photographic} Reinhard, E.; Stark, M.; Shirley, P.; Ferwerda, J. Photographic Tone Reproduction for Digital Images. \emph{ACM Trans. Graph.} \textbf{2002}, \emph{21}, 267--276.
+
+\bibitem{eilertsen2017hdr} Eilertsen, G.; Kronander, J.; Denes, G.; Mantiuk, R.K.; Unger, J. HDR Image Reconstruction from a Single Exposure Using Deep CNNs. \emph{ACM Trans. Graph.} \textbf{2017}, \emph{36}, 178.
+
+\bibitem{liu2020singlehdr} Liu, Y.-L.; Lai, W.-S.; Chen, Y.-S.; Kao, Y.-L.; Yang, M.-H.; Chuang, Y.-Y.; Huang, J.-B. Single-Image HDR Reconstruction by Learning to Reverse the Camera Pipeline. In Proceedings of CVPR, 2020; pp. 1651--1660.
+
+\bibitem{afifi2021exposure} Afifi, M.; Derpanis, K.G.; Ommer, B.; Brown, M.S. Learning Multi-Scale Photo Exposure Correction. In Proceedings of CVPR, 2021; pp. 9157--9167.
+
+\bibitem{wang2023exposurediff} Wang, Y.; Yu, Y.; Yang, W.; Guo, L.; Chau, L.-P.; Kot, A.C.; Wen, B. ExposureDiffusion: Learning to Expose for Low-Light Image Enhancement. In Proceedings of ICCV, Paris, France, 2--6 October 2023; pp. 12438--12448.
+
+\bibitem{zhou2023pydiff} Zhou, D.; Yang, Z.; Yang, Y. Pyramid Diffusion Models for Low-Light Image Enhancement. In Proceedings of IJCAI, 2023; pp. 1955--1963.
+
+\bibitem{bai2024retinexmamba} Bai, J.; Yin, Y.; He, Q. RetinexMamba: Retinex-Based Mamba for Low-Light Image Enhancement. \emph{arXiv} \textbf{2024}, arXiv:2405.03349.
+
+\bibitem{guo2024mambair} Guo, H.; Li, J.; Dai, T.; Ouyang, Z.; Ren, X.; Xia, S.-T. MambaIR: A Simple Baseline for Image Restoration with State-Space Model. In Proceedings of ECCV, 2024.
+
+\bibitem{fan2026mambalie} Fan, W.; Li, X.; Wang, C.; Lam, K.-m.; Yang, X.; Zhang, H.; Zhou, D. MambaLIE: Scene Light Intensity-Boosted Low-Light Image Enhancement with State Space Model. \emph{IEEE Trans. Consum. Electron.} \textbf{2026}.
+
+\bibitem{siddiqua2025lumina} Siddiqua, N.; Suneung, K.; Lee, S.-W. LUMINA-Net: Low-Light Upgrade through Multi-Stage Illumination and Noise Adaptation Network for Image Enhancement. In Proceedings of the IEEE International Conference on Systems, Man, and Cybernetics (SMC), Vienna, Austria, 2025.
+
+\bibitem{kim2025agcsnet} Kim, S.; et al. AGCSNet: High-Contrast Image-Exposure Correction with Automatic Illumination-Map Attention-Based Gamma and Saturation Correction. \emph{ETRI J.} \textbf{2025}.
+
+\bibitem{li2025glma} Li, W.; Wu, X.; Guan, Y.; Lin, S.; Ding, N.; Wang, Q.; Tang, Y. GLMA: Global-to-Local Mamba Architecture for Low-Light Image Enhancement. \emph{Appl. Sci.} \textbf{2025}, \emph{15}, 10931.
+
+\bibitem{yang2025lucid} Yang, T.; Cheng, Y.; Yuan, X. LUCID: Learning Unified Control for Image Deflaring and Exposure Mastery in Nighttime Photography. In Proceedings of SIGGRAPH, 2025.
+
+\bibitem{peng2025tamambair} Peng, L.; Di, X.; Feng, Z.; Li, W.; Pei, R.; Wang, Y.; Fu, X.; Cao, Y.; Zha, Z.-J. Directing Mamba to Complex Textures: An Efficient Texture-Aware State Space Model for Image Restoration. In Proceedings of IJCAI, 2025.
+
+\bibitem{sun2026scimamba} Sun, Y.; Shan, W.; Wei, S.; Zhou, D.; Zhai, G. SCI-Mamba: Unsupervised Learning Based Low-Light Image Enhancement for Non-Cooperative Spacecraft. \emph{arXiv} \textbf{2026}, arXiv:2607.08033.
+
+\end{thebibliography}
+
+\end{document}

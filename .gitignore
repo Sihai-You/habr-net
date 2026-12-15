@@ -1,0 +1,15 @@
+venv/
+__pycache__/
+*.pyc
+*.log
+*.aux
+*.out
+*.toc
+*.lof
+*.lot
+*.bbl
+*.blg
+*.synctex.gz
+paper/*.aux
+paper/*.log
+paper/*.out
