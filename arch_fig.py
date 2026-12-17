@@ -22,7 +22,7 @@ ax.set_ylim(0, 10)
 ax.axis("off")
 
 # Input
-box(ax, 0.3, 4.2, 1.9, 1.6, "Input\nI_low\n(1 channel)", fc="#fde9d9", bold=True)
+box(ax, 0.3, 4.2, 1.9, 1.6, "Input\nI_low\n(RGB)", fc="#fde9d9", bold=True)
 
 # Encoder blocks
 enc = [(2.8, 5.2, "e0\nconv"), (4.6, 5.2, "down1"), (6.4, 5.2, "down2"), (8.2, 5.2, "down3"), (10.0, 5.2, "down4")]
@@ -57,7 +57,7 @@ arrow(ax, 18.3, 3.4 + 0.6, 15.3, 2.4, color="#333333")
 arrow(ax, 6.7, 1.2 + 0.6, 14.0, 1.2 + 0.6, color="#bf8f00")
 
 # Output
-box(ax, 17.6, 1.2, 2.2, 1.2, "Output\nI_out", fc="#c9e6c9", bold=True)
+box(ax, 17.6, 1.2, 2.2, 1.2, "Output\nI_out\n(RGB)", fc="#c9e6c9", bold=True)
 arrow(ax, 16.6, 1.2 + 0.6, 17.6, 1.2 + 0.6)
 
 ax.text(11, 0.3, "Lightweight U-Net backbone (base_ch = 16)", ha="center",

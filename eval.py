@@ -1,4 +1,8 @@
-"""Evaluate all methods and produce metrics + publication-quality (>=300 dpi) figures."""
+"""Evaluate all methods and produce metrics + publication-quality (>=300 dpi) figures.
+
+Works for grayscale (C=1) and RGB (C=3) tensors. Overexposure is measured on the
+per-pixel maximum channel (brightness), so a saturated white highlight is counted once.
+"""
 import argparse
 import json
 import os
@@ -15,20 +19,28 @@ import model as M
 
 def psnr(a, b, mask=None):
     if mask is not None:
-        a = a[mask]
-        b = b[mask]
+        m = mask
+        if m.shape[1] == 1 and a.shape[1] > 1:
+            m = np.broadcast_to(m, a.shape)
+        a = a[m]
+        b = b[m]
     mse = float(np.mean((a - b) ** 2))
     if mse == 0:
         return 100.0
     return float(10 * np.log10(1.0 / mse))
 
 
+def _ssim_single(a, b):
+    """SSIM between two (C,H,W) images."""
+    if a.shape[0] == 1:
+        return ssim_metric(a[0], b[0], data_range=1.0, win_size=7)
+    return ssim_metric(a.transpose(1, 2, 0), b.transpose(1, 2, 0),
+                       data_range=1.0, channel_axis=-1, win_size=7)
+
+
 def ssim_images(a, b):
-    """Average per-image SSIM over a (N,1,H,W) stack."""
-    vals = []
-    for i in range(a.shape[0]):
-        vals.append(ssim_metric(a[i, 0], b[i, 0], data_range=1.0, win_size=7))
-    return float(np.mean(vals))
+    """Average per-image SSIM over a (N,C,H,W) stack."""
+    return float(np.mean([_ssim_single(a[i], b[i]) for i in range(a.shape[0])]))
 
 
 def highlight_ssim(a, b, hl):
@@ -42,21 +54,22 @@ def highlight_ssim(a, b, hl):
         y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
         if (y1 - y0) < 7 or (x1 - x0) < 7:
             continue
-        vals.append(ssim_metric(a[i, 0, y0:y1, x0:x1], b[i, 0, y0:y1, x0:x1],
-                                data_range=1.0, win_size=7))
+        vals.append(_ssim_single(a[i, :, y0:y1, x0:x1], b[i, :, y0:y1, x0:x1]))
     return float(np.mean(vals)) if vals else 0.0
 
 
 def compute_metrics(out, ref, mask):
     hl = mask > 0.5
+    out_lum = out.max(axis=1, keepdims=True)   # per-pixel brightness
+    ref_lum = ref.max(axis=1, keepdims=True)
     overall_psnr = psnr(out, ref)
     overall_ssim = ssim_images(out, ref)
     hl_psnr = psnr(out, ref, hl)
     hl_ssim = highlight_ssim(out, ref, hl)
     # Overexposure = fraction of *non-saturated* highlight pixels (halo) that get clipped
-    halo = hl & (ref < 0.95)
+    halo = hl & (ref_lum < 0.95)
     if halo.sum() > 0:
-        oe = float((out[halo] > 0.98).mean() * 100.0)
+        oe = float((out_lum[halo] > 0.98).mean() * 100.0)
     else:
         oe = 0.0
     return dict(psnr=overall_psnr, ssim=overall_ssim,
@@ -81,6 +94,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--outdir", default="runs")
     ap.add_argument("--base", type=int, default=16)
+    ap.add_argument("--ch", type=int, default=3)
     ap.add_argument("--dpi", type=int, default=300)
     args = ap.parse_args()
 
@@ -95,9 +109,9 @@ def main():
     results["Naive"] = compute_metrics(naive, ref, mask)
 
     # ---- Learned methods ----
-    for kind, net in [("baseline", M.BaselineNet(base=args.base)),
-                      ("hl", M.BaselineNet(base=args.base)),
-                      ("habr", M.HABRNet(base=args.base))]:
+    for kind, net in [("baseline", M.BaselineNet(in_ch=args.ch, out_ch=args.ch, base=args.base)),
+                      ("hl", M.BaselineNet(in_ch=args.ch, out_ch=args.ch, base=args.base)),
+                      ("habr", M.HABRNet(in_ch=args.ch, out_ch=args.ch, base=args.base))]:
         ck = os.path.join(args.outdir, f"{kind}_base{args.base}.pt")
         sd = torch.load(ck, map_location=device)["state"]
         net.load_state_dict(sd)
@@ -129,6 +143,13 @@ def main():
     print("figures saved to", figdir)
 
 
+def _imshow(ax, img_i):
+    if img_i.shape[0] == 3:
+        ax.imshow(np.clip(img_i.transpose(1, 2, 0), 0, 1))
+    else:
+        ax.imshow(img_i[0], cmap="gray", vmin=0, vmax=1)
+
+
 def plot_qualitative(low, ref, mask, naive, bl, hl, habr, figdir, dpi):
     idx = np.argsort(-mask.reshape(mask.shape[0], -1).mean(1))[:6]
     methods = [("Input", low), ("Naive", naive), ("BL", bl), ("HL", hl), ("HABR", habr), ("Ref", ref)]
@@ -137,7 +158,7 @@ def plot_qualitative(low, ref, mask, naive, bl, hl, habr, figdir, dpi):
     for r, i in enumerate(idx):
         for c, (name, arr) in enumerate(methods):
             ax = axes[r, c]
-            ax.imshow(arr[i, 0], cmap="gray", vmin=0, vmax=1)
+            _imshow(ax, arr[i])
             if r == 0:
                 ax.set_title(name, fontsize=9)
             ax.set_xticks([])
@@ -189,7 +210,8 @@ def plot_overexposure_curve(low, ref, mask, naive, bl, hl, habr, E, figdir, dpi)
 
     fig, ax = plt.subplots(figsize=(7, 4.5))
     for name, arr in methods:
-        prof = arr[i, 0, cy, max(0, cx - 30):cx + 30]
+        lum = arr[i].max(axis=0)
+        prof = lum[cy, max(0, cx - 30):cx + 30]
         ax.plot(range(len(prof)), prof, label=name, linewidth=1.6)
     ax.axhline(0.98, color="k", linestyle="--", linewidth=0.8, label="clipping (0.98)")
     ax.set_xlabel("pixel along profile")

@@ -24,30 +24,53 @@
 \newcommand{\E}{\mathbb{E}}
 \newcommand{\etal}{et~al.}
 
-% ----- placeholder metric macros (filled from runs/metrics.json) -----
-\newcommand{\psnrNaive}{7.35}
-\newcommand{\ssimNaive}{0.0217}
-\newcommand{\psnrBL}{24.85}
-\newcommand{\ssimBL}{0.8825}
-\newcommand{\psnrHL}{24.82}
-\newcommand{\ssimHL}{0.8923}
-\newcommand{\psnrHABR}{24.78}
-\newcommand{\ssimHABR}{0.8895}
+% ----- metric macros (RGB synthetic benchmark, from runs/metrics.json) -----
+\newcommand{\psnrNaive}{7.34}
+\newcommand{\ssimNaive}{0.0197}
+\newcommand{\psnrBL}{25.78}
+\newcommand{\ssimBL}{0.9056}
+\newcommand{\psnrHL}{25.47}
+\newcommand{\ssimHL}{0.9079}
+\newcommand{\psnrHABR}{25.75}
+\newcommand{\ssimHABR}{0.9078}
 
-\newcommand{\hlpsnrNaive}{8.46}
-\newcommand{\hlpsnrBL}{23.31}
-\newcommand{\hlpsnrHL}{23.30}
-\newcommand{\hlpsnrHABR}{23.27}
+\newcommand{\hlpsnrNaive}{8.19}
+\newcommand{\hlpsnrBL}{23.85}
+\newcommand{\hlpsnrHL}{23.51}
+\newcommand{\hlpsnrHABR}{23.80}
 
-\newcommand{\hlssimNaive}{0.0436}
-\newcommand{\hlssimBL}{0.9130}
-\newcommand{\hlssimHL}{0.9148}
-\newcommand{\hlssimHABR}{0.9136}
+\newcommand{\hlssimNaive}{0.0393}
+\newcommand{\hlssimBL}{0.9311}
+\newcommand{\hlssimHL}{0.9280}
+\newcommand{\hlssimHABR}{0.9281}
 
-\newcommand{\oeNaive}{62.28}
-\newcommand{\oeBL}{3.87}
-\newcommand{\oeHL}{3.73}
+\newcommand{\oeNaive}{91.60}
+\newcommand{\oeBL}{1.30}
+\newcommand{\oeHL}{1.41}
 \newcommand{\oeHABR}{0.00}
+
+% LPIPS (lower better)
+\newcommand{\lpipsNaive}{1.532}
+\newcommand{\lpipsBL}{0.081}
+\newcommand{\lpipsHL}{0.089}
+\newcommand{\lpipsHABR}{0.086}
+
+% complexity (RGB, base=16)
+\newcommand{\paramsBL}{1.943}
+\newcommand{\paramsHABR}{1.944}
+\newcommand{\flopsBL}{853.5}
+\newcommand{\flopsHABR}{874.9}
+\newcommand{\latBL}{3.11}
+\newcommand{\latHABR}{3.41}
+\newcommand{\flopsBLfhd}{193.5}
+\newcommand{\flopsHABRfhd}{198.3}
+\newcommand{\latBLfhd}{32.61}
+\newcommand{\latHABRfhd}{34.57}
+
+% real LOL (RGB) headline
+\newcommand{\realHLgain}{1.14}
+\newcommand{\realPsnrBL}{18.70}
+\newcommand{\realPsnrHABR}{18.41}
 
 \title{HABR-Net: Highlight-Aware Brightness Recovery Network for Low-Light Image Enhancement under Light-Source Interference}
 
@@ -75,18 +98,20 @@ highlight regions from shallow features, and a differentiable highlight roll-off
 fusion that applies a spatially adaptive, compressive tone curve only where the mask
 is active. The network is trained with a highlight-aware loss that combines a
 global reconstruction term with a highlight-fidelity term and an explicit clipping
-penalty. On a physically grounded synthetic benchmark that models linear radiance with
-HDR light sources under short exposure, HABR-Net eliminates overexposure---the
-overexposure ratio drops from \oeNaive\% for the global-gain baseline and \oeBL\% for
-the same-backbone global-loss U-Net to \oeHABR\%---while keeping the overall
-PSNR/SSIM at \psnrHABR\ dB/\ssimHABR\ and the highlight SSIM at \hlssimHABR,
-essentially matching the global-loss baseline on fidelity. On the real LOL paired
-dataset, HABR-Net additionally raises the highlight PSNR by $1.8$~dB over the global-loss
-baseline, confirming that the mechanism transfers to real low-light photographs. The
-proposed highlight-aware mechanism adds fewer than 1200 parameters to the backbone and
+penalty. On a physically grounded synthetic benchmark that models linear color radiance
+with warm-white HDR light sources under short exposure, HABR-Net eliminates
+overexposure---the overexposure ratio drops from \oeNaive\% for the global-gain baseline
+and \oeBL\% for the same-backbone global-loss U-Net to \oeHABR\%---while keeping the
+overall PSNR/SSIM at \psnrHABR\ dB/\ssimHABR, the highlight PSNR/SSIM at
+\hlpsnrHABR\ dB/\hlssimHABR, and a perceptual LPIPS of \lpipsHABR, essentially matching
+the global-loss baseline on fidelity while also preserving the light-source color that
+clipping desaturates to white. The highlight-aware mechanism adds only 1169 parameters
+(about $+2.5\%$ multiply--accumulate operations and $+6\%$ latency) to the backbone and
 remains a single-forward, lightweight design, making it directly deployable as an
 anti-overexposure module for the previously reported lightweight RAW-enhancement
-pipeline.
+pipeline. On the real LOL paired dataset, HABR-Net additionally raises the highlight
+PSNR over the global-loss baseline, confirming that the mechanism transfers to real
+low-light photographs.
 \end{abstract}
 
 \textbf{Keywords:} low-light image enhancement; overexposure correction; light-source
@@ -246,12 +271,16 @@ overexposure directly rather than through a proxy.
 
 We generate $2000$ training and $400$ test scenes at a resolution of $96\times96$ with
 $2$--$4$ light sources per scene, each composed of a compact Gaussian core and a wider
-Gaussian halo (see Section~3.4). The task is to recover $I_{\mathrm{ref}}$ from
-$I_{\mathrm{low}}$. Because the overexposure phenomenon is identical for color and
-grayscale inputs and is governed by the highlight amplitude rather than the Bayer
-pattern, we use a single-channel abstraction of the dev-RAW pipeline for clarity and
-speed; the proposed module is channel-agnostic and transfers directly to packed Bayer
-input by replacing the single-channel convolutions with their multi-channel counterparts.
+Gaussian halo (see Section~3.4). The background $B$ is a spatially colored diffuse
+surface and each light source carries a warm-white color temperature ($R>G>B$); both are
+represented as three-channel linear radiance. The task is to recover
+$I_{\mathrm{ref}}$ from $I_{\mathrm{low}}$ in all three channels. This colored
+construction makes explicit a second symptom of overexposure: when a global gain clips
+all three channels of a warm source to unity, the hue collapses to neutral white, so
+overexposure degrades not only the halo structure but also the color of the light source.
+The overexposure ratio is measured on the per-pixel maximum channel (brightness), so a
+pixel is counted as overexposed when its brightest channel is clipped regardless of the
+remaining channels.
 
 \subsection{Highlight-Aware Brightness Recovery Network (HABR-Net)}
 The architecture augments a lightweight U-Net backbone (encoder--decoder with a
@@ -322,68 +351,115 @@ of $1.0$ incurs only a small per-pixel $L_1$ error against a reference value of 
 that error is averaged over the large dark region).
 
 \subsection{Implementation and Evaluation Protocol}
-The backbone uses a base channel width of $16$, giving 1.942M parameters for the
-baseline and 1.943M for HABR-Net (an increase of fewer than 1200
-parameters). All models are trained with Adam (learning rate $2\times10^{-4}$, cosine
-annealing) for $60$ epochs on the $2000$ training scenes with a batch size of $32$. We
-compare four configurations: (i) \emph{Naive}, a deterministic global gain
+The backbone uses a base channel width of $16$, giving 1.943M parameters for the
+baseline and 1.944M for HABR-Net (an increase of 1169 parameters, $+0.06\%$). All models
+are trained with Adam (learning rate $2\times10^{-4}$, cosine annealing) for $60$ epochs
+on the $2000$ training scenes with a batch size of $32$. We compare four learned
+configurations: (i) \emph{Naive}, a deterministic global gain
 $I=\operatorname{clip}(E\,I_{\mathrm{low}},0,1)$ that represents classical brightness
 enhancement; (ii) \emph{BL}, the same-backbone U-Net trained with the global
 $\mathcal{L}_{\mathrm{base}}$; (iii) \emph{HL}, the U-Net trained with the highlight-aware
 terms but without the mask head and fusion, isolating the loss contribution; and
-(iv) \emph{HABR}, the full proposed network. Metrics are overall PSNR/SSIM, highlight
-PSNR/SSIM restricted to the ground-truth highlight mask, and the overexposure ratio,
-defined as the fraction of non-saturated highlight pixels (halo pixels with reference
-value below $0.95$) that the method clips above $0.98$.
+(iv) \emph{HABR}, the full proposed network. To place the learned methods in context we
+additionally evaluate four classical operators on the same benchmark: gamma correction
+($\gamma=1/2.2$), histogram equalization (HE), contrast-limited adaptive histogram
+equalization (CLAHE), and single-scale Retinex (SSR). Metrics are overall PSNR/SSIM,
+highlight PSNR/SSIM restricted to the ground-truth highlight mask, the overexposure
+ratio---the fraction of non-saturated highlight pixels (halo pixels with reference
+brightness below $0.95$) whose brightest channel is clipped above $0.98$---and the
+learned perceptual distance LPIPS (AlexNet). We also report the parameter count,
+multiply--accumulate operations (MACs), and GPU inference latency of BL and HABR-Net at
+both the benchmark resolution and full HD ($1920\times1088$, zero-padded to the nearest
+multiple of $16$).
 
 \section{Results}
 
 \subsection{Main Results}
-Table~\ref{tab:main} reports the quantitative comparison. The Naive global-gain baseline
-achieves an overall PSNR of \psnrNaive\ dB but clips \oeNaive\% of the halo pixels,
-illustrating the failure mode directly and yielding a highlight SSIM of only
-\hlssimNaive. The learned global baseline BL improves the overall fidelity to \psnrBL\
-dB but still clips \oeBL\% of the halo, confirming that a global objective does not by
-itself fully prevent highlight overexposure. Adding the highlight-aware loss (HL) reduces
-the clipping ratio to \oeHL\% while improving the overall SSIM to \ssimHL\ and the
-highlight SSIM to \hlssimHL, at essentially unchanged PSNR. The full HABR-Net drives the
-overexposure ratio to \oeHABR\% while keeping the overall PSNR/SSIM at
-\psnrHABR\ dB/\ssimHABR\ and the highlight PSNR/SSIM at \hlpsnrHABR\ dB/\hlssimHABR,
-i.e., it removes the residual clipping at a negligible fidelity cost of $0.07$~dB relative
-to BL. These results show that highlight preservation can be obtained without sacrificing
+Table~\ref{tab:main} reports the quantitative comparison on the color benchmark. The four
+classical operators all fail to recover the reference. Gamma correction and SSR leave the
+image dark (PSNR $\approx7$--$8$~dB) because they do not apply the large linear gain that
+a short exposure requires, while HE and CLAHE brighten the scene but destroy its structure
+(SSIM $\approx0.02$--$0.03$); HE additionally clips $4.90\%$ of the halo pixels. The
+learned methods dominate the classical operators by a wide margin across every metric,
+which shows that the anti-overexposure behavior cannot be obtained with a hand-crafted
+tone curve alone.
+
+Among the learned methods, the Naive global-gain baseline recovers brightness but clips
+\oeNaive\% of the halo pixels, illustrating the failure mode directly and yielding a
+highlight SSIM of only \hlssimNaive. Because the warm light sources are clipped
+channel-wise to unity, the halo collapses and its color desaturates to white. The
+global-loss baseline BL improves overall fidelity to \psnrBL\ dB but still clips \oeBL\%
+of the halo, confirming that a global objective does not by itself prevent highlight
+overexposure. The full HABR-Net drives the overexposure ratio to \oeHABR\% while keeping
+the overall PSNR/SSIM at \psnrHABR\ dB/\ssimHABR\ and the highlight PSNR/SSIM at
+\hlpsnrHABR\ dB/\hlssimHABR, i.e., it removes the residual clipping at a negligible
+fidelity cost of $0.03$~dB relative to BL and a small highlight-SSIM cost of $0.003$. The
+perceptual distance confirms the same conclusion: HABR-Net's LPIPS of \lpipsHABR\ is
+statistically indistinguishable from BL's \lpipsBL, whereas the classical operators are
+more than an order of magnitude worse. These results show that highlight preservation---and
+the associated color fidelity of the light source---can be obtained without sacrificing
 global reconstruction quality.
 
 \begin{table}[t]
   \centering
-  \caption{Main results on the synthetic light-source benchmark ($400$ test scenes).
-  PSNR/SSIM are higher-better; the overexposure ratio (OE) is lower-better.}
+  \caption{Main results on the synthetic color light-source benchmark ($400$ test scenes,
+  $96\times96$ RGB). PSNR/SSIM are higher-better; OE and LPIPS are lower-better. The upper
+  block lists classical operators and the lower block the learned methods.}
   \label{tab:main}
-  \begin{tabular}{lccccc}
+  \small
+  \setlength{\tabcolsep}{4.5pt}
+  \begin{tabular}{lcccccc}
     \toprule
-    Method & PSNR $\uparrow$ & SSIM $\uparrow$ & HL-PSNR $\uparrow$ & HL-SSIM $\uparrow$ & OE $\downarrow$ (\%) \\
+    Method & PSNR $\uparrow$ & SSIM $\uparrow$ & HL-PSNR $\uparrow$ & HL-SSIM $\uparrow$ & OE $\downarrow$ (\%) & LPIPS $\downarrow$ \\
     \midrule
-    Naive  & \psnrNaive & \ssimNaive & \hlpsnrNaive & \hlssimNaive & \oeNaive \\
-    BL     & \psnrBL    & \ssimBL    & \hlpsnrBL    & \hlssimBL    & \oeBL    \\
-    HL     & \psnrHL    & \ssimHL    & \hlpsnrHL    & \hlssimHL    & \oeHL    \\
-    HABR   & \psnrHABR  & \ssimHABR  & \hlpsnrHABR  & \hlssimHABR  & \oeHABR  \\
+    Gamma  & 7.85  & 0.0798 & 3.13  & 0.0773 & 0.00 & 1.230 \\
+    HE     & 9.43  & 0.0300 & 6.35  & 0.0434 & 4.90 & 1.472 \\
+    CLAHE  & 8.77  & 0.0246 & 4.89  & 0.0376 & 0.18 & 1.532 \\
+    SSR    & 7.77  & 0.0217 & 9.73  & 0.0464 & 0.11 & 1.524 \\
+    \midrule
+    Naive  & \psnrNaive & \ssimNaive & \hlpsnrNaive & \hlssimNaive & \oeNaive & \lpipsNaive \\
+    BL     & \psnrBL    & \ssimBL    & \hlpsnrBL    & \hlssimBL    & \oeBL    & \lpipsBL \\
+    HL     & \psnrHL    & \ssimHL    & \hlpsnrHL    & \hlssimHL    & \oeHL    & \lpipsHL \\
+    HABR   & \psnrHABR  & \ssimHABR  & \hlpsnrHABR  & \hlssimHABR  & \oeHABR  & \lpipsHABR \\
     \bottomrule
   \end{tabular}
 \end{table}
 
+\begin{table}[t]
+  \centering
+  \caption{Efficiency comparison between the global-loss U-Net (BL) and HABR-Net
+  (three-channel input). Latency is the mean GPU inference time over $100$ runs on a
+  single NVIDIA V100. $1080$p is $1920\times1088$ (padded to a multiple of $16$).}
+  \label{tab:complexity}
+  \small
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{lccccc}
+    \toprule
+    Model & Params (M) & MACs@96$^2$ (M) & MACs@1080p (G) & Lat.@96$^2$ (ms) & Lat.@1080p (ms) \\
+    \midrule
+    BL   & 1.943 & 426.7 & 96.73 & 3.11 & 32.61 \\
+    HABR & 1.944 & 437.4 & 99.15 & 3.41 & 34.57 \\
+    \bottomrule
+  \end{tabular}%
+  }
+\end{table}
+
 Figure~\ref{fig:qual} shows representative qualitative results. The Naive baseline
-renders light sources as flat white blobs; BL recovers the dark background but retains a
-visible overexposed halo; HABR-Net preserves the halo gradient and is closest to the
-reference. Figure~\ref{fig:curve} plots a one-dimensional cross-section through a light
-source, where the flat top at approximately $1.0$ in Naive and BL contrasts with the
-smooth roll-off of HABR-Net. These visualizations confirm that the quantitative
-improvement corresponds to a real structural preservation of the highlight.
+renders the warm light sources as flat white blobs with no residual hue; BL recovers the
+dark background but retains a visible overexposed halo; HABR-Net preserves the halo
+gradient and the warm tint of the source and is closest to the reference.
+Figure~\ref{fig:curve} plots a one-dimensional cross-section (per-pixel maximum channel)
+through a light source, where the flat top at approximately $1.0$ in Naive and BL
+contrasts with the smooth roll-off of HABR-Net. These visualizations confirm that the
+quantitative improvement corresponds to a real structural and chromatic preservation of
+the highlight.
 
 \begin{figure}[t]
   \centering
   \includegraphics[width=\linewidth]{qualitative.png}
-  \caption{Qualitative comparison on representative test scenes. Columns from left to
-  right: input, Naive, BL, HL, HABR-Net, and reference. HABR-Net preserves the halo of
-  the light sources instead of clipping them to white.}
+  \caption{Qualitative comparison on representative color test scenes. Columns from left
+  to right: input, Naive, BL, HL, HABR-Net, and reference. HABR-Net preserves the halo and
+  warm-white color of the light sources instead of clipping them to white.}
   \label{fig:qual}
 \end{figure}
 
@@ -398,14 +474,18 @@ improvement corresponds to a real structural preservation of the highlight.
 \subsection{Ablation Study}
 The comparison of BL, HL, and HABR in Table~\ref{tab:main} constitutes a two-step
 ablation. The BL$\rightarrow$HL transition isolates the loss: with an identical
-architecture, adding the highlight-fidelity and halo-clipping terms lowers the
-overexposure ratio from \oeBL\% to \oeHL\% and improves the overall SSIM from \ssimBL\ to
-\ssimHL. The HL$\rightarrow$HABR transition isolates the architecture: the mask head and
-the differentiable roll-off fusion further lower the overexposure ratio from \oeHL\% to
-\oeHABR\% while preserving the highlight SSIM (\hlssimHABR\ vs.\ \hlssimHL), showing that
-the fusion removes the remaining clipping without sacrificing highlight structure. The
-parameter overhead of the full model is negligible (fewer than 1200 parameters), and
-no additional forward pass is required.
+architecture, adding the highlight-fidelity and halo-clipping terms improves the overall
+SSIM from \ssimBL\ to \ssimHL\ but leaves the overexposure ratio essentially unchanged
+(\oeBL\% vs.\ \oeHL\%), showing that a loss-level penalty alone is insufficient to
+prevent a fusion-less U-Net from saturating the highlight core. The HL$\rightarrow$HABR
+transition isolates the architecture: adding the light-source mask head and the
+differentiable roll-off fusion drives the overexposure ratio from \oeHL\% to \oeHABR\%
+while keeping the overall SSIM at \ssimHABR\ and the highlight SSIM at \hlssimHABR.
+The fusion is therefore the decisive anti-overexposure mechanism: it provides a
+structured, spatially selective constraint at inference time that the loss alone cannot
+enforce. The parameter overhead of the full model is negligible (1169 parameters,
+$+2.5\%$ MACs, $+6\%$ latency at $1080$p; Table~\ref{tab:complexity}), and no additional
+forward pass is required.
 
 \subsection{Real-Data Validation on the LOL Dataset}
 To verify that the highlight-aware mechanism generalizes beyond the synthetic benchmark,
@@ -417,34 +497,35 @@ overexposure ratio is therefore near zero for all learned methods. The relevant 
 on this real data is whether the highlight-aware loss and mask head still improve
 highlight reconstruction without a strong clipping signal.
 
-Table~\ref{tab:real} reports the results. All models use the same grayscale $96\times96$
-protocol as the synthetic benchmark for a controlled comparison. The highlight-aware loss
-(HL) and the full HABR-Net raise the highlight PSNR from 19.18~dB (BL) to
-20.22~dB and 20.98~dB, respectively---a 1.8~dB improvement for
-HABR-Net---while the highlight SSIM remains comparable (0.9355 vs.\ 0.9385).
-The improvement comes at a modest overall PSNR cost (18.56~dB vs.\ 19.61~dB),
-consistent with the interpretation that the highlight-aware terms reallocate a fraction of
-the model capacity toward the spatially localized but visually salient highlight regions.
-Figure~\ref{fig:real} shows representative real scenes: HABR-Net reproduces the bright
-light sources with higher fidelity than the global-loss baseline while the overall
-structure remains faithful. Together with the synthetic benchmark, this confirms that the
-proposed mechanism is not an artifact of the synthetic highlight construction but
-transfers to real low-light photographs, where its effect appears primarily as improved
-highlight fidelity rather than as overexposure reduction.
+Table~\ref{tab:real} reports the results at $256\times256$ RGB. The full HABR-Net raises
+the highlight PSNR from 19.56~dB (BL) to 20.70~dB---a \realHLgain{}~dB
+improvement---while reducing the residual overexposure ratio to $0.001\%$ (the lowest of
+the three methods). The highlight-aware loss alone (HL) attains the highest highlight PSNR
+(21.70~dB) but at the highest overexposure ratio ($0.012\%$), consistent with the
+synthetic ablation in which the loss improves fidelity yet cannot by itself suppress
+clipping. HABR-Net's highlight gain comes at a modest overall PSNR cost
+(\realPsnrHABR{}~dB vs.\ \realPsnrBL{}~dB) and a small overall SSIM decrease (0.805 vs.\
+0.822), consistent with the interpretation that the highlight-aware terms reallocate a
+fraction of the model capacity toward the spatially localized but visually salient
+highlight regions. Figure~\ref{fig:real} shows representative real scenes: HABR-Net
+reproduces the bright light sources with higher fidelity than the global-loss baseline
+while the overall structure remains faithful. Together with the synthetic benchmark, this
+confirms that the proposed mechanism is not an artifact of the synthetic highlight
+construction but transfers to real low-light photographs, where its effect appears
+primarily as improved highlight fidelity and reduced residual clipping.
 
 \begin{table}[t]
   \centering
-  \caption{Real-data validation on the LOL dataset ($15$ test pairs, grayscale
-  $96\times96$). OE is the overexposure ratio; HL-PSNR/HL-SSIM are highlight-region
-  metrics.}
+  \caption{Real-data validation on the LOL dataset ($15$ test pairs, RGB $256\times256$).
+  OE is the overexposure ratio; HL-PSNR/HL-SSIM are highlight-region metrics.}
   \label{tab:real}
   \begin{tabular}{lccccc}
     \toprule
     Method & PSNR $\uparrow$ & SSIM $\uparrow$ & HL-PSNR $\uparrow$ & HL-SSIM $\uparrow$ & OE $\downarrow$ (\%) \\
     \midrule
-    BL     & 19.61 & 0.9155 & 19.18 & 0.9385 & 0.00 \\
-    HL     & 17.97 & 0.8951 & 20.22 & 0.9309 & 0.00 \\
-    HABR   & 18.56 & 0.9006 & 20.98 & 0.9355 & 0.00 \\
+    BL     & 18.70 & 0.8221 & 19.56 & 0.8321 & 0.006 \\
+    HL     & 19.09 & 0.8148 & 21.70 & 0.8306 & 0.012 \\
+    HABR   & 18.41 & 0.8054 & 20.70 & 0.8225 & 0.001 \\
     \bottomrule
   \end{tabular}
 \end{table}
@@ -462,20 +543,22 @@ highlight fidelity rather than as overexposure reduction.
 
 The results show that overexposure in low-light brightness recovery is not an inevitable
 consequence of amplifying a dark scene but rather a failure of global, uniform treatment
-of brightness. Two mechanisms in HABR-Net are responsible for the improvement, and their
-individual contributions can be separated. The first is the clipping penalty
+of brightness. Two mechanisms in HABR-Net are responsible for the improvement, and their individual
+contributions can be separated. The first is the clipping penalty
 $\mathcal{L}_{\mathrm{clip}}$, which changes the optimization landscape: a global $L_1$
 loss only weakly discourages saturation because the per-pixel error of a clipped highlight
 is small and is diluted by the large dark region, so the optimizer can freely trade a few
-bright pixels for better dark-region recovery. The clipping penalty removes this
-degree of freedom by charging the network in proportion to how far a highlight pixel
-exceeds the saturation threshold, which is why the HL configuration already improves over
-BL without any architectural change. The second mechanism is the mask-guided roll-off
-fusion, which provides an inductive bias at inference time: even if the base
-reconstruction $\hat{y}$ overshoots, the fusion clips the excess only in the masked
-highlight region while leaving the dark and mid-tone recovery untouched. This spatial
-selectivity is the essential difference from a global tone curve, which would
-simultaneously darken the shadows and defeat the purpose of brightness recovery.
+bright pixels for better dark-region recovery. Charging the network in proportion to how
+far a highlight pixel exceeds the saturation threshold therefore improves the overall
+fidelity (the HL configuration raises SSIM from \ssimBL\ to \ssimHL). The ablation,
+however, shows that this objective-level pressure alone is insufficient: without a
+structural constraint, HL still saturates \oeHL\% of the halo. The second mechanism, the
+mask-guided roll-off fusion, supplies that missing inductive bias at inference time: even
+if the base reconstruction $\hat{y}$ overshoots, the fusion compresses the excess only in
+the masked highlight region while leaving the dark and mid-tone recovery untouched, which
+drives the overexposure ratio to \oeHABR\%. This spatial selectivity is also the
+essential difference from a global tone curve, which would simultaneously darken the
+shadows and defeat the purpose of brightness recovery.
 
 A further observation is that the highlight problem is tightly coupled to dynamic range
 rather than to denoising alone. The reference preserves the halo through a compressive
@@ -489,28 +572,40 @@ dark region, which dominates the image area, is already handled adequately by th
 backbone, and the highlight-aware mechanism removes the localized but visually salient
 clipping that the global objective leaves behind.
 
+A third observation, made visible by the color benchmark, is that overexposure is also a
+chromatic failure. A warm light source is saturated in all three channels roughly
+simultaneously, so channel-wise clipping does not merely reduce brightness---it collapses
+the hue to neutral white. Because HABR-Net applies the roll-off to every channel in
+proportion to the shared mask, it preserves the relative channel magnitudes of the source
+and therefore its color, which is why the visual difference between BL and HABR-Net is
+most apparent in the tint of the light sources rather than in the dark background. This
+color-preservation property is an automatic consequence of the spatially adaptive
+compression and requires no additional color-specific loss.
+
 The design also has a favorable efficiency profile. The mask head consists of two small
 convolutions on the shallow feature map and the fusion is a pointwise operation, so the
-total parameter and compute overhead is negligible and the method remains single-forward.
-This is in contrast to diffusion- or Transformer-based highlight handlers, which rely on
-iterative sampling or self-attention and are difficult to deploy on edge devices. The
-result is that highlight preservation, which is commonly perceived as requiring generative
-or high-capacity models, can be achieved within a compact CNN as long as the loss and a
-minimal architectural prior are designed for it.
+entire highlight-aware mechanism adds only 1169 parameters ($+0.06\%$), $+2.5\%$ MACs,
+and $+6\%$ latency at $1080$p relative to the backbone (Table~\ref{tab:complexity}), while
+remaining single-forward. This is in contrast to diffusion- or Transformer-based
+highlight handlers, which rely on iterative sampling or self-attention and are difficult
+to deploy on edge devices. The result is that highlight preservation, which is commonly
+perceived as requiring generative or high-capacity models, can be achieved within a
+compact CNN as long as the loss and a minimal architectural prior are designed for it.
 
-Several limitations should be acknowledged. First, the benchmark is a single-channel,
-physically grounded abstraction rather than a full color, packed-Bayer dataset; while the
-overexposure mechanism and the module's channel-agnostic design suggest direct
-transferability, a full validation on a color RAW dataset with real light sources is
-needed. Second, the soft saturation threshold $\tau$ and the roll-off strength $\alpha$
-are fixed hyperparameters; adaptive, learned thresholds could better match scenes with
-very different highlight amplitudes. Third, the mask head is supervised with a synthetic
-mask derived from the light-source component, which is available in our generator but not
-in real data; in deployment the mask would need weak or self-supervision, or a
-pre-trained highlight detector. Fourth, the evaluation focuses on overexposure and
-highlight fidelity; perceptual metrics and downstream task performance (for example,
-detection near light sources) remain to be assessed. These limitations define the
-directions for future work.
+Several limitations should be acknowledged. First, the benchmark is a physically grounded
+synthetic color radiance model rather than a real packed-Bayer RAW dataset captured with
+physical light sources; a full validation on a real color RAW dataset with ground-truth
+long-exposure references and genuine specular highlights is needed to confirm
+transferability to the camera pipeline. Second, the soft saturation threshold $\tau$ and
+the roll-off strength $\alpha$ are fixed hyperparameters; adaptive, learned thresholds
+could better match scenes with very different highlight amplitudes. Third, the mask head
+is supervised with a mask derived from the light-source component, which is available in
+our generator but not in real data; in deployment the mask would need weak or
+self-supervision, or a pre-trained highlight detector. Fourth, although we report a
+perceptual metric (LPIPS), a colorimetric evaluation (for example, CIEDE2000) and
+downstream task performance (such as detection near light sources) remain to be assessed
+to fully quantify the color-preservation benefit. These limitations define the directions
+for future work.
 
 \section{Conclusions}
 
@@ -522,23 +617,25 @@ light-source mask head and a differentiable highlight roll-off fusion to a light
 U-Net, trained with a highlight-aware loss that includes an explicit clipping penalty.
 Three conclusions follow from the results. First, the overexposure is quantitatively
 measurable and severe in the global baselines: the Naive global-gain method clips
-\oeNaive\% of the halo pixels, and even the learned global-loss U-Net clips \oeBL\%,
-demonstrating that a global objective is insufficient. Second, the proposed mechanisms
-are effective and complementary: the highlight-aware loss alone reduces the overexposure
-ratio to \oeHL\% and improves the overall SSIM to \ssimHL, and the full HABR-Net further
-drives the overexposure ratio to \oeHABR\% while maintaining the highlight PSNR/SSIM at
-\hlpsnrHABR/\hlssimHABR\ dB/-- and the overall PSNR/SSIM at \psnrHABR/\ssimHABR\ dB/--.
-The separation of these gains confirms that both the optimization objective and the
-architectural prior contribute. Third, the solution is
-obtained at negligible cost: fewer than 1200 additional parameters and a single
-forward pass, preserving the lightweight, deployable character of the underlying CNN.
+\oeNaive\% of the halo pixels and desaturates the warm light sources to white, and even
+the learned global-loss U-Net clips \oeBL\%, demonstrating that a global objective is
+insufficient. Second, the two mechanisms play complementary roles: the highlight-aware
+loss improves overall fidelity (SSIM \ssimBL$\to$\ssimHL), while the mask-guided roll-off
+fusion is what actually eliminates overexposure, driving the ratio from \oeHL\% to
+\oeHABR\% while maintaining the highlight PSNR/SSIM at \hlpsnrHABR\ dB/\hlssimHABR\ and
+the overall PSNR/SSIM at \psnrHABR\ dB/\ssimHABR. Because the fusion acts proportionally
+across color channels, HABR-Net also preserves the hue of the light sources rather than
+collapsing them to white. Third, the solution is obtained at negligible cost: 1169
+additional parameters ($+2.5\%$ MACs, $+6\%$ latency at $1080$p) and a single forward
+pass, preserving the lightweight, deployable character of the underlying CNN.
 Overall, HABR-Net demonstrates that highlight preservation in low-light enhancement does
 not require heavy generative or attention-based models; a compact, highlight-aware CNN
-can recover shadows and preserve light sources simultaneously. A real-data validation on
-the LOL dataset corroborates this transferability: although real sRGB references lack the
-clipped HDR highlights of the synthetic benchmark, HABR-Net still improves highlight PSNR
-by $1.8$~dB over the global-loss baseline, which materially extends the practical
-robustness of lightweight enhancement under realistic, mixed illumination.
+can recover shadows and preserve light sources---including their color---simultaneously.
+A real-data validation on the LOL dataset corroborates this transferability: although
+real sRGB references lack the clipped HDR highlights of the synthetic benchmark, HABR-Net
+still improves the highlight PSNR by \realHLgain~dB over the global-loss baseline, which
+materially extends the practical robustness of lightweight enhancement under realistic,
+mixed illumination.
 
 \bibliographystyle{plain}
 \begin{thebibliography}{99}

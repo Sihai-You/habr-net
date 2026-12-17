@@ -15,6 +15,14 @@ outs = {
 }
 os.makedirs(os.path.join(outdir, "figs"), exist_ok=True)
 
+
+def imshow(ax, img_i):
+    if img_i.shape[0] == 3:
+        ax.imshow(np.clip(img_i.transpose(1, 2, 0), 0, 1))
+    else:
+        ax.imshow(img_i[0], cmap="gray", vmin=0, vmax=1)
+
+
 # qualitative grid: pick images with the most highlight content
 score = mask.reshape(mask.shape[0], -1).sum(1)
 idx = np.argsort(-score)[:4]
@@ -24,7 +32,7 @@ fig, axes = plt.subplots(n, len(methods), figsize=(len(methods) * 2.2, n * 2.2))
 for r, i in enumerate(idx):
     for c, (name, arr) in enumerate(methods):
         ax = axes[r, c]
-        ax.imshow(arr[i, 0], cmap="gray", vmin=0, vmax=1)
+        imshow(ax, arr[i])
         if r == 0:
             ax.set_title(name, fontsize=10)
         ax.set_xticks([]); ax.set_yticks([])

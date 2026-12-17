@@ -73,10 +73,11 @@ class Backbone(nn.Module):
 class BaselineNet(nn.Module):
     """Previous lightweight U-Net: global L1 + SSIM, sigmoid output."""
 
-    def __init__(self, in_ch=1, base=16):
+    def __init__(self, in_ch=1, out_ch=None, base=16):
         super().__init__()
         self.bb = Backbone(in_ch, base)
-        self.head = nn.Conv2d(base, 1, 1)
+        self.out_ch = in_ch if out_ch is None else out_ch
+        self.head = nn.Conv2d(base, self.out_ch, 1)
 
     def forward(self, x):
         d, _ = self.bb(x)
@@ -91,10 +92,11 @@ class HABRNet(nn.Module):
     mask is active, preventing overexposure/clipping of HDR light sources.
     """
 
-    def __init__(self, in_ch=1, base=16, tau=0.95, alpha=0.5):
+    def __init__(self, in_ch=1, out_ch=None, base=16, tau=0.95, alpha=0.5):
         super().__init__()
         self.bb = Backbone(in_ch, base)
-        self.recon = nn.Conv2d(base, 1, 1)
+        self.out_ch = in_ch if out_ch is None else out_ch
+        self.recon = nn.Conv2d(base, self.out_ch, 1)
         self.mask_head = nn.Sequential(
             nn.Conv2d(base, base // 2, 3, padding=1),
             nn.ReLU(inplace=True),
@@ -124,19 +126,21 @@ def _gaussian_kernel(size=11, sigma=1.5):
 
 
 def ssim_map(y, t, kernel=None, size=11):
+    """Per-channel SSIM map (channels are averaged by ssim_loss). Supports C=1 or C=3."""
     C1 = 0.01 ** 2
     C2 = 0.03 ** 2
+    C = y.shape[1]
     if kernel is None:
-        kernel = _gaussian_kernel(size).to(y.device)
+        kernel = _gaussian_kernel(size).to(y.device).repeat(C, 1, 1, 1)
     pad = size // 2
-    mu_y = F.conv2d(y, kernel, padding=pad)
-    mu_t = F.conv2d(t, kernel, padding=pad)
+    mu_y = F.conv2d(y, kernel, padding=pad, groups=C)
+    mu_t = F.conv2d(t, kernel, padding=pad, groups=C)
     mu_y2 = mu_y ** 2
     mu_t2 = mu_t ** 2
     mu_yt = mu_y * mu_t
-    sig_y2 = F.conv2d(y * y, kernel, padding=pad) - mu_y2
-    sig_t2 = F.conv2d(t * t, kernel, padding=pad) - mu_t2
-    sig_yt = F.conv2d(y * t, kernel, padding=pad) - mu_yt
+    sig_y2 = F.conv2d(y * y, kernel, padding=pad, groups=C) - mu_y2
+    sig_t2 = F.conv2d(t * t, kernel, padding=pad, groups=C) - mu_t2
+    sig_yt = F.conv2d(y * t, kernel, padding=pad, groups=C) - mu_yt
     return ((2 * mu_yt + C1) * (2 * sig_yt + C2)) / ((mu_y2 + mu_t2 + C1) * (sig_y2 + sig_t2 + C2))
 
 

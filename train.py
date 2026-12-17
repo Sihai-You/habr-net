@@ -63,6 +63,7 @@ def main():
     ap.add_argument("--lam_clip", type=float, default=3.0)
     ap.add_argument("--lam_mask", type=float, default=0.5)
     ap.add_argument("--tau", type=float, default=0.95)
+    ap.add_argument("--ch", type=int, default=3)
     ap.add_argument("--outdir", default="runs")
     args = ap.parse_args()
 
@@ -75,14 +76,14 @@ def main():
     # Generate train/test sets (deterministic, reproducible)
     print("generating datasets ...")
     t0 = time.time()
-    low_tr, ref_tr, msk_tr, _ = D.generate_dataset(args.n_train, shape=shape, seed=args.seed)
-    low_te, ref_te, msk_te, Es_te = D.generate_dataset(args.n_test, shape=shape, seed=args.seed + 999)
+    low_tr, ref_tr, msk_tr, _ = D.generate_dataset(args.n_train, shape=shape, seed=args.seed, ch=args.ch)
+    low_te, ref_te, msk_te, Es_te = D.generate_dataset(args.n_test, shape=shape, seed=args.seed + 999, ch=args.ch)
     print("generated in %.1fs" % (time.time() - t0))
 
     if args.kind == "habr":
-        model = M.HABRNet(in_ch=1, base=args.base, tau=args.tau)
+        model = M.HABRNet(in_ch=args.ch, out_ch=args.ch, base=args.base, tau=args.tau)
     else:
-        model = M.BaselineNet(in_ch=1, base=args.base)
+        model = M.BaselineNet(in_ch=args.ch, out_ch=args.ch, base=args.base)
     model = model.to(device)
     print("params:", M.count_params(model))
 

@@ -1,32 +1,34 @@
-"""Real-data validation on the LOL (LOw-Light) paired dataset.
+"""Real-data validation on the LOL (LOw-Light) paired dataset (RGB).
 
-Loads grayscale low/high pairs, trains BL / HL / HABR on the train split and
-evaluates overexposure (OE), highlight and overall PSNR/SSIM on the test split.
+Loads color low/high pairs, trains BL / HL / HABR on the train split and evaluates
+overexposure (OE), highlight and overall PSNR/SSIM on the test split.
 """
 import argparse
 import os
-import glob
 
 import numpy as np
 import torch
 from torch.utils.data import TensorDataset, DataLoader
 from PIL import Image
 from scipy.ndimage import gaussian_filter
-from skimage.metrics import structural_similarity as ssim_metric
 
 import model as M
+from eval import compute_metrics, psnr, ssim_images, highlight_ssim
 
 
 # ---------------- data loading ----------------
-def load_gray_pair(low_path, high_path, size):
-    low = np.asarray(Image.open(low_path).convert("L").resize((size, size)),
+def load_rgb_pair(low_path, high_path, size):
+    low = np.asarray(Image.open(low_path).convert("RGB").resize((size, size)),
                      dtype=np.float32) / 255.0
-    high = np.asarray(Image.open(high_path).convert("L").resize((size, size)),
+    high = np.asarray(Image.open(high_path).convert("RGB").resize((size, size)),
                       dtype=np.float32) / 255.0
-    m = np.clip((high - 0.60) / 0.15, 0.0, 1.0)
+    low = low.transpose(2, 0, 1)
+    high = high.transpose(2, 0, 1)
+    lum = high.max(axis=0)
+    m = np.clip((lum - 0.60) / 0.15, 0.0, 1.0)
     m = gaussian_filter(m, sigma=1.5)
     m = np.clip(m, 0.0, 1.0)
-    return low[None], high[None], m[None]
+    return low, high, m[None]
 
 
 def load_split(low_dir, high_dir, size):
@@ -38,47 +40,9 @@ def load_split(low_dir, high_dir, size):
         hp = os.path.join(high_dir, f)
         if not os.path.exists(hp):
             continue
-        l, h, m = load_gray_pair(os.path.join(low_dir, f), hp, size)
+        l, h, m = load_rgb_pair(os.path.join(low_dir, f), hp, size)
         lows.append(l); highs.append(h); masks.append(m)
     return (np.array(lows), np.array(highs), np.array(masks))
-
-
-# ---------------- metrics ----------------
-def psnr(a, b, mask=None):
-    if mask is not None:
-        a, b = a[mask], b[mask]
-    mse = float(np.mean((a - b) ** 2))
-    return 100.0 if mse == 0 else float(10 * np.log10(1.0 / mse))
-
-
-def ssim_images(a, b):
-    vals = [ssim_metric(a[i, 0], b[i, 0], data_range=1.0, win_size=7) for i in range(a.shape[0])]
-    return float(np.mean(vals))
-
-
-def highlight_ssim(a, b, hl):
-    vals = []
-    for i in range(a.shape[0]):
-        m = hl[i, 0]
-        if m.sum() < 49:
-            continue
-        ys, xs = np.where(m)
-        y0, y1, x0, x1 = ys.min(), ys.max() + 1, xs.min(), xs.max() + 1
-        if (y1 - y0) < 7 or (x1 - x0) < 7:
-            continue
-        vals.append(ssim_metric(a[i, 0, y0:y1, x0:x1], b[i, 0, y0:y1, x0:x1],
-                                data_range=1.0, win_size=7))
-    return float(np.mean(vals)) if vals else 0.0
-
-
-def compute_metrics(out, ref, mask):
-    hl = mask > 0.5
-    halo = hl & (ref < 0.95)
-    return dict(
-        psnr=psnr(out, ref), ssim=ssim_images(out, ref),
-        hl_psnr=psnr(out, ref, hl), hl_ssim=highlight_ssim(out, ref, hl),
-        oe_pct=float((out[halo] > 0.98).mean() * 100.0) if halo.sum() > 0 else 0.0,
-    )
 
 
 # ---------------- training ----------------
@@ -115,7 +79,7 @@ def main():
     ap.add_argument("--epochs", type=int, default=80)
     ap.add_argument("--batch", type=int, default=16)
     ap.add_argument("--lr", type=float, default=2e-4)
-    ap.add_argument("--size", type=int, default=96)
+    ap.add_argument("--size", type=int, default=256)
     ap.add_argument("--lam_ssim", type=float, default=0.15)
     ap.add_argument("--lam_hl", type=float, default=2.0)
     ap.add_argument("--lam_clip", type=float, default=3.0)
@@ -141,7 +105,8 @@ def main():
     results = {}
 
     for kind in ["baseline", "hl", "habr"]:
-        model = M.HABRNet(base=args.base) if kind == "habr" else M.BaselineNet(base=args.base)
+        model = M.HABRNet(in_ch=3, out_ch=3, base=args.base) if kind == "habr" \
+            else M.BaselineNet(in_ch=3, out_ch=3, base=args.base)
         model = model.to(device)
         opt = torch.optim.Adam(model.parameters(), lr=args.lr)
         for ep in range(args.epochs):
@@ -156,7 +121,7 @@ def main():
     import json
     with open(os.path.join(args.outdir, "metrics.json"), "w") as f:
         json.dump(results, f, indent=2)
-    print("\n===== REAL LOL RESULTS =====")
+    print("\n===== REAL LOL RESULTS (RGB) =====")
     for k, v in results.items():
         print(f"{k:8s} PSNR {v['psnr']:.2f}  SSIM {v['ssim']:.4f}  "
               f"HL-PSNR {v['hl_psnr']:.2f}  HL-SSIM {v['hl_ssim']:.4f}  OE {v['oe_pct']:.2f}%")
